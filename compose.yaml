@@ -1,0 +1,91 @@
+x-app: &app
+  image: ${COMPOSE_PROJECT_NAME:-booxury}-workspace-dev
+  pull_policy: never
+  init: true
+  environment:
+    DATABASE_URL: postgresql://booxury:${BOOXURY_DB_PASSWORD:-booxury_dev}@db:5432/booxury
+    NEXTAUTH_SECRET: ${BOOXURY_AUTH_SECRET:-booxury-compose-local-development-only}
+    AUTH_SECRET: ${BOOXURY_AUTH_SECRET:-booxury-compose-local-development-only}
+    AUTH_TRUST_HOST: "true"
+    NEXTAUTH_URL: http://localhost:${BOOXURY_WEB_PORT:-3000}
+    API_BASE: http://api:3001
+    NEXTAUTH_API_URL: http://api:3001
+    NEXT_PUBLIC_API_URL: http://localhost:${BOOXURY_API_HOST_PORT:-3001}
+    BOOXURY_API_HOST: 0.0.0.0
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: booxury
+      POSTGRES_USER: booxury
+      POSTGRES_PASSWORD: ${BOOXURY_DB_PASSWORD:-booxury_dev}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, booxury, -d, booxury]
+      interval: 2s
+      timeout: 3s
+      retries: 25
+
+  db-init:
+    <<: *app
+    build:
+      context: .
+      args:
+        BOOXURY_WEB_MODE: ${BOOXURY_WEB_MODE:-dev}
+        BOOXURY_API_HOST_PORT: ${BOOXURY_API_HOST_PORT:-3001}
+    command:
+      - sh
+      - -ec
+      - |
+        pnpm --filter @booxury/database migrate:deploy
+        pnpm db:seed
+        pnpm --filter @booxury/database demo:seed
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: [pnpm, --filter, "@booxury/api", dev]
+    ports:
+      - "127.0.0.1:${BOOXURY_API_HOST_PORT:-3001}:3001"
+    volumes:
+      - api-thumbnails:/app/apps/api/public/thumbnails
+      - production-files:/app/apps/api/public/production-zips
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3001/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 4s
+      retries: 20
+
+  web:
+    <<: *app
+    command: [pnpm, --filter, "@booxury/web", "${BOOXURY_WEB_MODE:-dev}", --hostname, 0.0.0.0]
+    ports:
+      - "127.0.0.1:${BOOXURY_WEB_PORT:-3000}:3000"
+    volumes:
+      - uploads:/app/apps/web/public/uploads
+    depends_on:
+      api:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    profiles: [production-worker]
+    command: [pnpm, --filter, "@booxury/api", worker]
+    volumes:
+      - production-files:/app/apps/api/public/production-zips
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+
+volumes:
+  database:
+  uploads:
+  api-thumbnails:
+  production-files:
